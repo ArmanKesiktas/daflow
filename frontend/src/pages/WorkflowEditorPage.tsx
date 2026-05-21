@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Component, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useParams } from 'react-router-dom'
-import { ReactFlowProvider } from '@xyflow/react'
+import { ReactFlowProvider, type Edge } from '@xyflow/react'
 import FlowCanvas from '../components/flow/FlowCanvas'
 import Toolbar from '../components/flow/Toolbar'
 import NodePanel from '../components/panels/NodePanel'
@@ -25,6 +25,9 @@ export default function WorkflowEditorPage() {
   const [leftOpen, setLeftOpen] = useState(true)
   const [rightOpen, setRightOpen] = useState(true)
   const [showTemplates, setShowTemplates] = useState(false)
+  const [loadingWorkflow, setLoadingWorkflow] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [reloadToken, setReloadToken] = useState(0)
 
   // Stream execution status via SSE
   useExecutionStream(executionId)
@@ -50,47 +53,150 @@ export default function WorkflowEditorPage() {
 
   // Load workflow on mount
   useEffect(() => {
-    if (!workflowId) return
+    let cancelled = false
+
+    if (!workflowId) {
+      setLoadingWorkflow(false)
+      setLoadError('Workflow id is missing.')
+      return
+    }
+
+    setLoadingWorkflow(true)
+    setLoadError(null)
     setWorkflowId(workflowId)
-    workflowsApi.get(workflowId).then((wf) => {
-      setWorkflowName(wf.name)
-      loadGraph(wf.nodes as Node<NodeData>[], wf.edges as any, wf.viewport)
-    }).catch(() => {
-      toast.error('Failed to load workflow')
-    })
-  }, [workflowId])
+    workflowsApi.get(workflowId)
+      .then((wf) => {
+        if (cancelled) return
+        setWorkflowName(wf.name)
+        loadGraph(
+          (Array.isArray(wf.nodes) ? wf.nodes : []) as Node<NodeData>[],
+          (Array.isArray(wf.edges) ? wf.edges : []) as Edge[],
+          wf.viewport ?? { x: 0, y: 0, zoom: 0.82 },
+        )
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return
+        const message = error instanceof Error ? error.message : 'Failed to load workflow.'
+        setLoadError(message)
+        toast.error('Failed to load workflow')
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingWorkflow(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [workflowId, reloadToken, loadGraph, setWorkflowId, setWorkflowName])
 
   const handleRunComplete = (execId: string) => {
     resetExecution()
     setExecutionId(execId)
   }
 
+  if (loadingWorkflow) {
+    return <WorkflowEditorState title="Loading workflow" message="Preparing the editor..." />
+  }
+
+  if (loadError) {
+    return (
+      <WorkflowEditorState
+        title="Workflow could not be loaded"
+        message={loadError}
+        actionLabel="Try again"
+        onAction={() => setReloadToken((value) => value + 1)}
+      />
+    )
+  }
+
   return (
-    <ReactFlowProvider>
-      <div className="flex flex-col h-screen bg-[#F5F5F7] dark:bg-[#111113]">
-        <Toolbar onRunComplete={handleRunComplete} onOpenTemplates={() => setShowTemplates(true)} />
+    <WorkflowEditorErrorBoundary>
+      <ReactFlowProvider>
+        <div className="flex flex-col h-screen bg-[#F5F5F7] dark:bg-[#111113]">
+          <Toolbar onRunComplete={handleRunComplete} onOpenTemplates={() => setShowTemplates(true)} />
 
-        <div className="flex flex-1 overflow-hidden">
-          {/* Left: Node palette */}
-          <NodePanel collapsed={!leftOpen} onToggle={() => setLeftOpen((v) => !v)} />
+          <div className="flex flex-1 overflow-hidden">
+            {/* Left: Node palette */}
+            <NodePanel collapsed={!leftOpen} onToggle={() => setLeftOpen((v) => !v)} />
 
-          {/* Center: Flow canvas */}
-          <div className="flex-1 flex flex-col overflow-hidden">
-            <div className="flex-1">
-              <FlowCanvas onNodeSelect={setSelectedNodeId} />
+            {/* Center: Flow canvas */}
+            <div className="flex-1 flex flex-col overflow-hidden">
+              <div className="flex-1">
+                <FlowCanvas onNodeSelect={setSelectedNodeId} />
+              </div>
+              {/* Bottom: Results panel */}
+              <ResultsPanel executionId={executionId} selectedNodeId={selectedNodeId} />
             </div>
-            {/* Bottom: Results panel */}
-            <ResultsPanel executionId={executionId} selectedNodeId={selectedNodeId} />
-          </div>
 
-          {/* Right: Config panel */}
-          <ConfigPanel nodeId={selectedNodeId} collapsed={!rightOpen} onToggle={() => setRightOpen((v) => !v)} />
+            {/* Right: Config panel */}
+            <ConfigPanel nodeId={selectedNodeId} collapsed={!rightOpen} onToggle={() => setRightOpen((v) => !v)} />
+          </div>
         </div>
-      </div>
-      {showTemplates && <TemplatePickerModal onClose={() => setShowTemplates(false)} />}
-      <PageTour />
-    </ReactFlowProvider>
+        {showTemplates && <TemplatePickerModal onClose={() => setShowTemplates(false)} />}
+        <PageTour />
+      </ReactFlowProvider>
+    </WorkflowEditorErrorBoundary>
   )
+}
+
+function WorkflowEditorState({
+  title,
+  message,
+  actionLabel,
+  onAction,
+}: {
+  title: string
+  message: string
+  actionLabel?: string
+  onAction?: () => void
+}) {
+  return (
+    <div className="min-h-screen bg-[#F5F5F7] dark:bg-[#111113] flex items-center justify-center px-6">
+      <div className="w-full max-w-sm rounded-2xl border border-black/[0.08] dark:border-white/[0.08] bg-white dark:bg-[#1C1C1E] p-6 text-center shadow-sm">
+        <div className="mx-auto mb-4 h-10 w-10 rounded-2xl bg-[#0071E3]/10 flex items-center justify-center text-[#0071E3]">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+            <path d="M5 7h14M5 12h14M5 17h9" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+          </svg>
+        </div>
+        <h1 className="text-[17px] font-semibold text-[#1d1d1f] dark:text-white">{title}</h1>
+        <p className="mt-2 text-[13px] leading-relaxed text-[#1d1d1f]/55 dark:text-white/55">{message}</p>
+        {actionLabel && onAction && (
+          <button
+            onClick={onAction}
+            className="mt-5 h-9 rounded-xl bg-[#0071E3] px-5 text-[13px] font-medium text-white hover:bg-[#0077ED] transition-colors"
+          >
+            {actionLabel}
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
+class WorkflowEditorErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean; message: string }> {
+  state = { hasError: false, message: '' }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error.message }
+  }
+
+  componentDidCatch(error: Error, info: { componentStack: string }) {
+    console.error('Workflow editor render failed', error, info)
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <WorkflowEditorState
+          title="Editor crashed"
+          message={this.state.message || 'The workflow editor could not render this workflow.'}
+          actionLabel="Reload editor"
+          onAction={() => window.location.reload()}
+        />
+      )
+    }
+    return this.props.children
+  }
 }
 
 function TemplatePickerModal({ onClose }: { onClose: () => void }) {

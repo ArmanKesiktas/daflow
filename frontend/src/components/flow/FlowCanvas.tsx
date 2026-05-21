@@ -227,10 +227,10 @@ function ChartChoiceCard({ def, chart, checked, onToggle }: ChartChoiceCardProps
       style={{ minHeight: 168 }}
     >
       {/* Preview area — fixed height so ECharts always has size */}
-      <div className="relative w-full bg-[var(--color-bg-subtle)] border-b border-[var(--color-border-subtle)]" style={{ height: 88 }}>
+      <div className="relative w-full bg-[var(--color-bg-subtle)] border-b border-[var(--color-border-subtle)]" style={{ height: 132 }}>
         <ChartNodePreview type={def.type} language="en" />
         <span
-          className={`absolute top-2 right-2 w-5 h-5 rounded-md flex items-center justify-center transition-colors ${
+          className={`absolute top-2 right-2 w-5 h-5 rounded-md flex items-center justify-center transition-colors z-10 ${
             checked ? 'bg-primary text-white' : 'bg-black/15 dark:bg-white/15 text-transparent'
           }`}
           aria-hidden="true"

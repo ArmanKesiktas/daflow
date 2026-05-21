@@ -50,6 +50,7 @@ export interface WorkflowListItem {
   name: string
   description?: string
   node_count: number
+  status?: 'idle' | 'running' | 'succeeded' | 'failed' | 'stopped' | 'paused'
   updated_at: string
   share_id?: string
   permission?: 'view' | 'edit'
@@ -57,6 +58,7 @@ export interface WorkflowListItem {
   created_at?: string
   workspace_id?: string | null
   project_id?: string | null
+  project_name?: string | null
 }
 
 export interface FlowNode {

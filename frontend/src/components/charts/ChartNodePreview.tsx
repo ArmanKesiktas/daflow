@@ -36,7 +36,7 @@ function cartesianOption(theme: ThemeMode): EChartsOption {
   const splitLine = theme === 'dark' ? 'rgba(255,255,255,0.08)' : 'rgba(29,29,31,0.08)'
   return {
     ...baseOption(theme),
-    grid: { left: 10, right: 10, top: 12, bottom: 14, containLabel: false },
+    grid: { left: 8, right: 8, top: 10, bottom: 10, containLabel: false },
     xAxis: {
       show: false,
       type: 'category',
@@ -64,16 +64,17 @@ function makePreviewOption(type: string, theme: ThemeMode): EChartsOption {
   // Non-cartesian chart types use plain baseOption (no axes/grid).
   switch (type) {
     case 'pie_chart':
-      return { ...baseOption(theme), color: colors, series: [{ type: 'pie', radius: '64%', center: ['50%', '50%'], label: { show: false }, data: PIE_DATA }] }
+      return { ...baseOption(theme), color: colors, series: [{ type: 'pie', radius: '70%', center: ['50%', '52%'], label: { show: false }, data: PIE_DATA }] }
     case 'donut_chart':
-      return { ...baseOption(theme), color: colors, series: [{ type: 'pie', radius: ['42%', '70%'], center: ['50%', '50%'], label: { show: false }, data: PIE_DATA }] }
+      return { ...baseOption(theme), color: colors, series: [{ type: 'pie', radius: ['38%', '70%'], center: ['50%', '52%'], label: { show: false }, data: PIE_DATA }] }
     case 'sunburst':
       return {
         ...baseOption(theme),
         color: colors,
         series: [{
           type: 'sunburst',
-          radius: ['12%', '78%'],
+          radius: ['10%', '78%'],
+          center: ['50%', '52%'],
           label: { show: false },
           data: [
             { name: 'A', value: 6, children: [{ name: 'A1', value: 3 }, { name: 'A2', value: 2 }] },

@@ -26,17 +26,23 @@ export default function WorkflowsListPage() {
   const location = useLocation()
   const { workspaceId: routeWorkspaceId, projectId: routeProjectId } = useParams()
   const { lang, t } = useI18n()
-  const { activeWorkspaceId, activeWorkspace, activeProject } = useWorkspace()
+  const { activeWorkspaceId, activeWorkspace, activeProject, activeProjectId, projects, setActiveProjectId } = useWorkspace()
   const effectiveWorkspaceId = routeWorkspaceId || activeWorkspaceId
   const effectiveProjectId = routeProjectId || null
   const visibleProject = routeProjectId ? activeProject : null
   const fetchIdRef = useRef(0)
+  const projectContextRequired = Boolean(routeWorkspaceId && !routeProjectId)
 
   const fetchWorkflows = () => {
     const fetchId = fetchIdRef.current + 1
     fetchIdRef.current = fetchId
     setLoading(true)
     setError(null)
+    if (projectContextRequired) {
+      setWorkflows([])
+      setLoading(false)
+      return
+    }
     workflowsApi.list(effectiveWorkspaceId, effectiveProjectId)
       .then((data) => {
         if (fetchIdRef.current !== fetchId) return
@@ -61,6 +67,13 @@ export default function WorkflowsListPage() {
       )
     }
   }, [activeWorkspaceId, location.pathname, navigate])
+
+  useEffect(() => {
+    if (!routeWorkspaceId || routeProjectId || !projects.length) return
+    const nextProject = (activeProjectId && projects.find((project) => project.id === activeProjectId)) || projects[0]
+    setActiveProjectId(nextProject.id, routeWorkspaceId)
+    navigate(`/workspaces/${routeWorkspaceId}/projects/${nextProject.id}/workflows`, { replace: true })
+  }, [activeProjectId, navigate, projects, routeProjectId, routeWorkspaceId, setActiveProjectId])
 
   useEffect(() => {
     fetchWorkflows()
@@ -95,6 +108,10 @@ export default function WorkflowsListPage() {
   }, [orderedWorkflows, search, dateFrom, dateTo])
 
   const handleCreate = async () => {
+    if (effectiveWorkspaceId && !effectiveProjectId) {
+      toast.error(lang === 'tr' ? 'Workflow oluşturmak için önce proje seçin veya oluşturun.' : 'Select or create a project before creating a workflow.')
+      return
+    }
     setCreating(true)
     try {
       const wf = await workflowsApi.create({ name: t('newWorkflow'), workspace_id: effectiveWorkspaceId, project_id: effectiveProjectId })
@@ -275,10 +292,14 @@ export default function WorkflowsListPage() {
           </div>
           <div className="text-center">
             <p className="text-[15px] font-medium text-[var(--color-text-primary)] mb-1">
-              {t('noWorkflowsYet')}
+              {projectContextRequired
+                ? (lang === 'tr' ? 'Önce bir proje oluşturun' : 'Create a project first')
+                : t('noWorkflowsYet')}
             </p>
             <p className="text-[13px] text-[var(--color-text-muted)]">
-              {t('noWorkflowsDesc')}
+              {projectContextRequired
+                ? (lang === 'tr' ? 'Workflowlar artık proje altında listelenir; proje seçince web ve mobil aynı listeyi gösterir.' : 'Workflows are now listed under projects; select a project to match web and mobile lists.')
+                : t('noWorkflowsDesc')}
             </p>
           </div>
           <div className="mt-2 flex items-center gap-2">
@@ -329,6 +350,10 @@ export default function WorkflowsListPage() {
                 />
               </div>
               <h3 className="text-[13px] font-semibold leading-[18px] text-[var(--color-text-primary)] truncate mb-1">{wf.name}</h3>
+              {wf.project_name && (
+                <p className="text-[11px] text-[var(--color-text-muted)] truncate mb-1">{wf.project_name}</p>
+              )}
+              <WorkflowStatusPill status={wf.status || 'idle'} lang={lang} />
               {wf.description && (
                 <p className="text-[12px] text-[var(--color-text-muted)] truncate mb-3">{wf.description}</p>
               )}
@@ -343,6 +368,33 @@ export default function WorkflowsListPage() {
     </main>
     {showTemplates && <WorkflowTemplateModal onClose={() => setShowTemplates(false)} />}
     </>
+  )
+}
+
+function WorkflowStatusPill({ status, lang }: { status: NonNullable<WorkflowListItem['status']>; lang: string }) {
+  const normalized = status === 'succeeded' ? 'success' : status === 'failed' ? 'failed' : status
+  const labelMap: Record<string, { tr: string; en: string }> = {
+    running: { tr: 'Çalışıyor', en: 'Running' },
+    stopped: { tr: 'Durduruldu', en: 'Stopped' },
+    success: { tr: 'Başarılı', en: 'Succeeded' },
+    failed: { tr: 'Hatalı', en: 'Failed' },
+    paused: { tr: 'Duraklatıldı', en: 'Paused' },
+    idle: { tr: 'Bekliyor', en: 'Idle' },
+  }
+  const classMap: Record<string, string> = {
+    running: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
+    stopped: 'border-[var(--color-border-default)] bg-[var(--color-secondary)] text-[var(--color-text-secondary)]',
+    success: 'border-emerald-500/25 bg-emerald-500/8 text-emerald-600 dark:text-emerald-400',
+    failed: 'border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400',
+    paused: 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400',
+    idle: 'border-[var(--color-border-default)] bg-[var(--color-secondary)] text-[var(--color-text-muted)]',
+  }
+  const labels = labelMap[normalized] || labelMap.idle
+
+  return (
+    <span className={`mb-2 inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-semibold ${classMap[normalized] || classMap.idle}`}>
+      {lang === 'tr' ? labels.tr : labels.en}
+    </span>
   )
 }
 

@@ -14,6 +14,7 @@ import type { Edge, Node } from '@xyflow/react'
 import { CHART_DEFINITIONS, chartDefinition } from '../../utils/chartCatalog'
 import { friendlyError } from '../../utils/friendlyErrors'
 import JoinConfigPanel from './JoinConfigPanel'
+import ChartNodePreview from '../charts/ChartNodePreview'
 
 interface ConfigPanelProps {
   nodeId: string | null
@@ -676,10 +677,10 @@ export default function ConfigPanel({ nodeId, collapsed = false, onToggle }: Con
               <TextInput value={String(config.title ?? data.label)} onChange={(v) => set('title', v)} />
             </Field>
             <Field label="Chart Type">
-              <Select
+              <ChartTypePicker
                 value={String(config.chart_type ?? node.type)}
                 onChange={(v) => set('chart_type', v)}
-                options={CHART_DEFINITIONS.map((chart) => chart.type)}
+                lang={lang === 'tr' ? 'tr' : 'en'}
               />
             </Field>
             <Field label={lang === 'tr' ? 'Açıklama' : 'Description'}>
@@ -1355,6 +1356,88 @@ function Select({ value, onChange, options }: { value: string; onChange: (v: str
     >
       {options.map((o) => <option key={o} value={o}>{o}</option>)}
     </select>
+  )
+}
+
+function ChartTypePicker({ value, onChange, lang }: { value: string; onChange: (v: string) => void; lang: 'tr' | 'en' }) {
+  const [open, setOpen] = useState(false)
+  const selected = chartDefinition(value) ?? CHART_DEFINITIONS[0]
+  const helperText = lang === 'tr'
+    ? 'Grafik tipi değişince dashboardda bu node aynı görünümle render edilir.'
+    : 'Changing the chart type updates the same chart rendering used by dashboards.'
+
+  return (
+    <div className="space-y-2">
+      <button
+        type="button"
+        onClick={() => setOpen((current) => !current)}
+        className="w-full rounded-xl border border-[var(--color-border-default)] bg-[var(--color-secondary)] p-2 text-left transition-colors hover:border-primary/45 focus:outline-none focus:ring-2 focus:ring-primary/25"
+      >
+        <span className="flex items-center gap-3">
+          <span className="h-20 w-28 flex-shrink-0 rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-page)] overflow-hidden">
+            <ChartNodePreview type={selected?.type ?? value} language={lang} />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-[12px] font-semibold text-[var(--color-text-primary)]">{selected?.label ?? value}</span>
+            <span className="mt-1 block text-[11px] leading-relaxed text-[var(--color-text-muted)]">{selected?.description ?? helperText}</span>
+            {selected && (
+              <span className="mt-2 flex flex-wrap gap-1.5">
+                <span className="rounded-md bg-black/[0.05] dark:bg-white/[0.07] px-2 py-0.5 text-[10px] text-[var(--color-text-secondary)]">{selected.family}</span>
+                <span className="rounded-md bg-black/[0.05] dark:bg-white/[0.07] px-2 py-0.5 text-[10px] text-[var(--color-text-secondary)]">{selected.input.replace(/_/g, ' ')}</span>
+              </span>
+            )}
+          </span>
+          <svg className={`h-4 w-4 flex-shrink-0 text-[var(--color-text-muted)] transition-transform ${open ? 'rotate-180' : ''}`} viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fillRule="evenodd" d="M5.22 8.22a.75.75 0 0 1 1.06 0L10 11.94l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 9.28a.75.75 0 0 1 0-1.06Z" clipRule="evenodd" />
+          </svg>
+        </span>
+      </button>
+
+      {open && (
+        <div className="rounded-2xl border border-[var(--color-border-default)] bg-[var(--color-bg-surface)] shadow-xl overflow-hidden">
+          <div className="border-b border-[var(--color-border-subtle)] px-3 py-2">
+            <p className="text-[10px] uppercase tracking-[0.14em] text-[var(--color-text-muted)]">
+              {lang === 'tr' ? 'Chart seçimi' : 'Chart selection'}
+            </p>
+            <p className="mt-1 text-[11px] leading-relaxed text-[var(--color-text-secondary)]">{helperText}</p>
+          </div>
+          <div className="max-h-[420px] overflow-y-auto p-2 space-y-2">
+            {CHART_DEFINITIONS.map((chart) => {
+              const active = chart.type === value
+              return (
+                <button
+                  key={chart.type}
+                  type="button"
+                  onClick={() => {
+                    onChange(chart.type)
+                    setOpen(false)
+                  }}
+                  className={`w-full rounded-xl border p-2 text-left transition-colors ${
+                    active
+                      ? 'border-primary/55 bg-primary/[0.10]'
+                      : 'border-[var(--color-border-subtle)] hover:border-primary/35 hover:bg-primary/[0.06]'
+                  }`}
+                >
+                  <span className="flex items-center gap-3">
+                    <span className="h-16 w-24 flex-shrink-0 rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-page)] overflow-hidden">
+                      <ChartNodePreview type={chart.type} language={lang} />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[12px] font-semibold text-[var(--color-text-primary)]">{chart.label}</span>
+                      <span className="mt-1 block text-[10.5px] leading-relaxed text-[var(--color-text-muted)]">{chart.description}</span>
+                      <span className="mt-1.5 flex flex-wrap gap-1.5">
+                        <span className="rounded-md bg-black/[0.05] dark:bg-white/[0.07] px-2 py-0.5 text-[10px] text-[var(--color-text-secondary)]">{chart.family}</span>
+                        <span className="rounded-md bg-black/[0.05] dark:bg-white/[0.07] px-2 py-0.5 text-[10px] text-[var(--color-text-secondary)]">{chart.input.replace(/_/g, ' ')}</span>
+                      </span>
+                    </span>
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 

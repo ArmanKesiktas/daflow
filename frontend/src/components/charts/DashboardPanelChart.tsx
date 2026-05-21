@@ -13,7 +13,6 @@
  * Feature: echarts-dashboard-architecture
  */
 
-import { useMemo } from 'react'
 import { useTheme } from '../../hooks/useTheme'
 import type { DashboardLang, EnhancedPanel } from '../../utils/dashboardEnhancements'
 import type { LanguageCode, ThemeMode } from '../../lib/dashboard/dashboardSchema'
@@ -119,14 +118,12 @@ export function DashboardPanelChart({ panel, lang }: { panel: EnhancedPanel; lan
   }
 
   // ── All remaining chart types route through the panel adapter ────────────
-  const output = useMemo(() => (
-    adaptPanelToChartNodeOutput(panel as LegacyPanel, {
-      language,
-      theme: themeMode,
-      sourceNodeId: 'panel',
-      chartId: String(panel.id ?? panel.type ?? 'chart'),
-    })
-  ), [panel, language, themeMode])
+  const output = adaptPanelToChartNodeOutput(panel as LegacyPanel, {
+    language,
+    theme: themeMode,
+    sourceNodeId: 'panel',
+    chartId: String(panel.id ?? panel.type ?? 'chart'),
+  })
 
   if (output.library !== 'echarts' || !output.echartsOption) {
     return <DeprecationFallbackCard chartId={output.id} language={language} reason="unrecognized_library" />
