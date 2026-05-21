@@ -31,13 +31,15 @@ export interface EChartsRendererProps {
   className?: string
   /** Optional explicit height; otherwise fills the parent. */
   height?: number | string
+  /** Optional minimum height. Dashboard cards keep the default, compact previews can override it. */
+  minHeight?: number | string
 }
 
 // ── Empty-state Placeholder ─────────────────────────────────────────────────
 
 function EmptyChartPlaceholder({ language }: { language: LanguageCode }) {
   return (
-    <div className="w-full h-full flex items-center justify-center text-[12px] text-[var(--color-text-muted)]">
+    <div className="w-full h-full rounded-lg bg-[var(--color-bg-subtle)] flex items-center justify-center text-[12px] text-[var(--color-text-muted)]">
       {getMessage(language, 'empty_chart')}
     </div>
   )
@@ -47,7 +49,7 @@ function EmptyChartPlaceholder({ language }: { language: LanguageCode }) {
 
 function ErrorChartPlaceholder({ language }: { language: LanguageCode }) {
   return (
-    <div className="w-full h-full flex items-center justify-center text-[12px] text-[#FF453A]">
+    <div className="w-full h-full rounded-lg bg-danger/10 border border-danger/15 flex items-center justify-center px-2 text-center text-[12px] text-[#FF453A]">
       {getMessage(language, 'render_error')}
     </div>
   )
@@ -104,7 +106,7 @@ function isOptionEmpty(option: EChartsOption | null | undefined): boolean {
 // ── Renderer ────────────────────────────────────────────────────────────────
 
 export function EChartsRenderer(props: EChartsRendererProps): ReactNode {
-  const { option, theme, language = 'en', className, height } = props
+  const { option, theme, language = 'en', className, height, minHeight } = props
 
   const containerRef = useRef<HTMLDivElement | null>(null)
   const echartsRef = useRef<ReactECharts | null>(null)
@@ -136,8 +138,8 @@ export function EChartsRenderer(props: EChartsRendererProps): ReactNode {
   const containerStyle = useMemo<React.CSSProperties>(() => ({
     width: '100%',
     height: height ?? '100%',
-    minHeight: 200,
-  }), [height])
+    minHeight: minHeight ?? 200,
+  }), [height, minHeight])
 
   return (
     <div ref={containerRef} className={className} style={containerStyle}>
