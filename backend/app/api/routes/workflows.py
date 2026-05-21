@@ -1,6 +1,8 @@
+import json
+import math
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import List
+from typing import Any, List
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -25,17 +27,18 @@ async def create_workflow(
     workspace_id = payload.workspace_id
     try:
         workspace_id, _ = require_workspace_role(supabase, user, payload.workspace_id, WRITE_ROLES)
+        _require_project_scope(supabase, payload.project_id, workspace_id)
     except HTTPException as exc:
         if not is_workspace_not_ready(exc):
             raise
         workspace_id = None
     wf_id = str(uuid.uuid4())
     now = datetime.now(timezone.utc).isoformat()
-    graph_data = {
+    graph_data = _sanitize_graph_data({
         "nodes": [n.model_dump() for n in payload.nodes],
         "edges": [e.model_dump() for e in payload.edges],
         "viewport": payload.viewport.model_dump(),
-    }
+    })
     insert_payload = {
         "id": wf_id,
         "user_id": user["id"],
@@ -82,19 +85,10 @@ async def list_workflows(
             .order("updated_at", desc=True)
             .execute()
         )
-    items = []
-    for row in result.data:
-        node_count = len(row.get("graph_data", {}).get("nodes", []))
-        items.append(WorkflowListItem(
-            id=row["id"],
-            name=row["name"],
-            description=row.get("description"),
-            node_count=node_count,
-            updated_at=row["updated_at"],
-            workspace_id=row.get("workspace_id"),
-            project_id=row.get("project_id"),
-        ))
-    return items
+    rows = result.data or []
+    project_names = _project_name_map(supabase, rows)
+    statuses = _workflow_status_map(supabase, rows)
+    return [_build_list_item(row, supabase, project_names, statuses) for row in rows]
 
 
 @router.get("/shared-with-me")
@@ -147,7 +141,7 @@ async def list_shared_workflows(
         wf_row = supabase.table("workflows").select("id, name, description, graph_data, created_at, updated_at").eq("id", share.get("workflow_id")).single().execute().data
         if not wf_row:
             continue
-        node_count = len(wf_row.get("graph_data", {}).get("nodes", []))
+        node_count = len(_coerce_graph_data(wf_row.get("graph_data")).get("nodes", []))
         result.append({
             "share_id": share.get("id"),
             "id": wf_row.get("id"),
@@ -173,7 +167,7 @@ async def get_workflow(
     supabase=Depends(get_supabase),
 ):
     row = _require_workflow_permission(supabase, user, workflow_id, "view")
-    gd = row.get("graph_data", {})
+    gd = _coerce_graph_data(row.get("graph_data"))
     return _build_response(
         row["id"], row["name"], row.get("description"),
         gd, row["user_id"], row["created_at"], row["updated_at"], row.get("workspace_id"), row.get("project_id"),
@@ -190,11 +184,11 @@ async def save_workflow(
     row = _require_workflow_permission(supabase, user, workflow_id, "edit")
 
     now = datetime.now(timezone.utc).isoformat()
-    graph_data = {
+    graph_data = _sanitize_graph_data({
         "nodes": [n.model_dump() for n in payload.nodes],
         "edges": [e.model_dump() for e in payload.edges],
         "viewport": payload.viewport.model_dump(),
-    }
+    })
     update_payload = {"graph_data": graph_data, "updated_at": now}
     if payload.name:
         update_payload["name"] = payload.name
@@ -203,8 +197,15 @@ async def save_workflow(
     if payload.project_id is not None:
         update_payload["project_id"] = payload.project_id
 
-    supabase.table("workflows").update(update_payload).eq("id", workflow_id).execute()
-    log_activity(supabase, row.get("workspace_id"), user["id"], "workflow.updated", "workflow", workflow_id, {"name": payload.name or row.get("name")})
+    try:
+        supabase.table("workflows").update(update_payload).eq("id", workflow_id).execute()
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Workflow could not be saved. Run output was not stored in the workflow definition.") from exc
+
+    try:
+        log_activity(supabase, row.get("workspace_id"), user["id"], "workflow.updated", "workflow", workflow_id, {"name": payload.name or row.get("name")})
+    except Exception:
+        pass
 
     row = supabase.table("workflows").select("*").eq("id", workflow_id).single().execute().data
     _create_workflow_version(supabase, workflow_id, row["user_id"], row["name"], graph_data)
@@ -239,7 +240,7 @@ async def fork_workflow(
     new_id = str(uuid.uuid4())
     now = datetime.now(timezone.utc).isoformat()
     name = str(payload.get("name") or f"{row.get('name', 'Workflow')} Copy")
-    graph_data = row.get("graph_data") or {"nodes": [], "edges": [], "viewport": {"x": 0, "y": 0, "zoom": 0.82}}
+    graph_data = _coerce_graph_data(row.get("graph_data"))
     insert_payload = {
         "id": new_id,
         "user_id": user["id"],
@@ -293,7 +294,7 @@ async def create_workflow_version(
         workflow_id,
         row["user_id"],
         str(payload.get("name") or row.get("name") or "Workflow"),
-        row.get("graph_data") or {},
+        _coerce_graph_data(row.get("graph_data")),
     )
     return version
 
@@ -320,7 +321,7 @@ async def restore_workflow_version(
         version = None
     if not version:
         raise HTTPException(404, "Version not found")
-    graph_data = version.get("graph_data") or {}
+    graph_data = _coerce_graph_data(version.get("graph_data"))
     now = datetime.now(timezone.utc).isoformat()
     supabase.table("workflows").update({
         "name": version.get("name") or row.get("name"),
@@ -332,6 +333,95 @@ async def restore_workflow_version(
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+TRANSIENT_NODE_DATA_KEYS = {
+    "status",
+    "resultPreview",
+    "error_message",
+    "cached",
+    "loading",
+    "running",
+    "output",
+    "outputs",
+    "result",
+    "results",
+    "preview",
+    "previewData",
+    "chart_panel",
+    "dashboard_config",
+    "execution_id",
+    "started_at",
+    "finished_at",
+    "duration",
+}
+
+
+def _sanitize_graph_data(graph_data: dict) -> dict:
+    graph = _coerce_graph_data(graph_data)
+    nodes = []
+    for node in graph.get("nodes", []):
+        if not isinstance(node, dict) or not node.get("id"):
+            continue
+        data = node.get("data") if isinstance(node.get("data"), dict) else {}
+        clean_data = {
+            str(key): _sanitize_json_value(value)
+            for key, value in data.items()
+            if key not in TRANSIENT_NODE_DATA_KEYS
+        }
+        clean_data["status"] = "idle"
+        nodes.append({
+            "id": str(node.get("id")),
+            "type": str(node.get("type") or "base_node"),
+            "position": _sanitize_json_value(node.get("position") if isinstance(node.get("position"), dict) else {"x": 0, "y": 0}),
+            "data": clean_data,
+        })
+
+    edges = []
+    for edge in graph.get("edges", []):
+        if not isinstance(edge, dict) or not edge.get("source") or not edge.get("target"):
+            continue
+        clean_edge = {
+            "id": str(edge.get("id") or f"{edge.get('source')}-{edge.get('target')}"),
+            "source": str(edge.get("source")),
+            "target": str(edge.get("target")),
+            "type": str(edge.get("type") or "default"),
+        }
+        if edge.get("sourceHandle"):
+            clean_edge["sourceHandle"] = str(edge.get("sourceHandle"))
+        if edge.get("targetHandle"):
+            clean_edge["targetHandle"] = str(edge.get("targetHandle"))
+        edges.append(clean_edge)
+
+    viewport = graph.get("viewport") if isinstance(graph.get("viewport"), dict) else {"x": 0, "y": 0, "zoom": 0.82}
+    return {
+        "nodes": nodes,
+        "edges": edges,
+        "viewport": _sanitize_json_value(viewport),
+    }
+
+
+def _sanitize_json_value(value: Any, depth: int = 0) -> Any:
+    if depth > 16:
+        return None
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, list):
+        return [
+            item
+            for item in (_sanitize_json_value(item, depth + 1) for item in value[:5000])
+            if item is not None
+        ]
+    if isinstance(value, dict):
+        output = {}
+        for key, item in value.items():
+            sanitized = _sanitize_json_value(item, depth + 1)
+            if sanitized is not None:
+                output[str(key)] = sanitized
+        return output
+    return str(value)
+
 
 def _fetch_workflow(workflow_id: str, user_id: str, supabase) -> dict:
     """Fetch a workflow by ID. Used by owner-only operations."""
@@ -348,22 +438,146 @@ def _fetch_workflow(workflow_id: str, user_id: str, supabase) -> dict:
     return result.data
 
 
+def _require_project_scope(supabase, project_id: str | None, workspace_id: str | None) -> dict | None:
+    if not project_id:
+        return None
+    project = supabase.table("workspace_projects").select("id, name, workspace_id").eq("id", project_id).single().execute().data
+    if not project:
+        raise HTTPException(404, "Project not found")
+    if workspace_id and project.get("workspace_id") != workspace_id:
+        raise HTTPException(400, "Project does not belong to this workspace")
+    return project
+
+
+def _project_name_map(supabase, rows: list[dict]) -> dict[str, str]:
+    project_ids = sorted({str(row.get("project_id")) for row in rows if row.get("project_id")})
+    if not project_ids:
+        return {}
+    try:
+        projects = (
+            supabase.table("workspace_projects")
+            .select("id, name")
+            .in_("id", project_ids)
+            .execute()
+            .data or []
+        )
+    except Exception:
+        return {}
+    return {str(project.get("id")): str(project.get("name") or "") for project in projects}
+
+
+def _workflow_status_map(supabase, rows: list[dict]) -> dict[str, str]:
+    workflow_ids = sorted({str(row.get("id")) for row in rows if row.get("id")})
+    if not workflow_ids:
+        return {}
+
+    statuses = {workflow_id: "idle" for workflow_id in workflow_ids}
+    try:
+        schedules = (
+            supabase.table("workflow_schedules")
+            .select("workflow_id, is_active, frequency, updated_at")
+            .in_("workflow_id", workflow_ids)
+            .eq("frequency", "continuous")
+            .order("updated_at", desc=True)
+            .execute()
+            .data or []
+        )
+        seen_schedule: set[str] = set()
+        for schedule in schedules:
+            workflow_id = str(schedule.get("workflow_id") or "")
+            if not workflow_id or workflow_id in seen_schedule:
+                continue
+            seen_schedule.add(workflow_id)
+            statuses[workflow_id] = "running" if schedule.get("is_active") is True else "stopped"
+    except Exception:
+        pass
+
+    try:
+        executions = (
+            supabase.table("workflow_executions")
+            .select("workflow_id, status, created_at")
+            .in_("workflow_id", workflow_ids)
+            .order("created_at", desc=True)
+            .execute()
+            .data or []
+        )
+        seen_execution: set[str] = set()
+        for execution in executions:
+            workflow_id = str(execution.get("workflow_id") or "")
+            if not workflow_id or workflow_id in seen_execution or statuses.get(workflow_id) in {"running", "stopped"}:
+                continue
+            seen_execution.add(workflow_id)
+            statuses[workflow_id] = _normalize_workflow_status(execution.get("status"))
+    except Exception:
+        pass
+
+    return statuses
+
+
+def _normalize_workflow_status(status: object) -> str:
+    value = str(status or "").lower()
+    if value in {"running", "pending"}:
+        return "running"
+    if value in {"success", "succeeded"}:
+        return "succeeded"
+    if value in {"error", "failed"}:
+        return "failed"
+    if value in {"cancelled", "canceled", "stopped"}:
+        return "stopped"
+    return "idle"
+
+
+def _build_list_item(
+    row: dict,
+    supabase,
+    project_names: dict[str, str] | None = None,
+    statuses: dict[str, str] | None = None,
+) -> WorkflowListItem:
+    graph_data = _coerce_graph_data(row.get("graph_data"))
+    project_id = row.get("project_id")
+    workflow_id = str(row["id"])
+    return WorkflowListItem(
+        id=workflow_id,
+        name=row["name"],
+        description=row.get("description"),
+        node_count=len(graph_data.get("nodes", [])),
+        status=(statuses or {}).get(workflow_id, "idle"),
+        updated_at=row["updated_at"],
+        workspace_id=row.get("workspace_id"),
+        project_id=project_id,
+        project_name=(project_names or _project_name_map(supabase, [row])).get(str(project_id)) if project_id else None,
+    )
+
+
 def _build_response(wf_id, name, description, graph_data, user_id, created_at, updated_at, workspace_id=None, project_id=None):
     from app.schemas.workflow import WorkflowNode, WorkflowEdge, Viewport, NodePosition
+    graph_data = _coerce_graph_data(graph_data)
 
     def parse_nodes(raw):
         nodes = []
         for n in raw:
+            if not isinstance(n, dict) or not n.get("id"):
+                continue
             pos = n.get("position", {})
+            if not isinstance(pos, dict):
+                pos = {}
             nodes.append(WorkflowNode(
-                id=n["id"], type=n.get("type", ""),
+                id=str(n["id"]), type=str(n.get("type", "")),
                 position=NodePosition(x=pos.get("x", 0), y=pos.get("y", 0)),
-                data=n.get("data", {}),
+                data=n.get("data", {}) if isinstance(n.get("data"), dict) else {},
             ))
         return nodes
 
     def parse_edges(raw):
-        return [WorkflowEdge(**e) for e in raw]
+        edges = []
+        for edge in raw:
+            if not isinstance(edge, dict) or not edge.get("source") or not edge.get("target"):
+                continue
+            try:
+                edges.append(WorkflowEdge(**edge))
+            except Exception:
+                continue
+        return edges
 
     vp = graph_data.get("viewport", {})
     return WorkflowResponse(
@@ -379,6 +593,28 @@ def _build_response(wf_id, name, description, graph_data, user_id, created_at, u
         created_at=created_at,
         updated_at=updated_at,
     )
+
+
+def _coerce_graph_data(value) -> dict:
+    if isinstance(value, dict):
+        graph = value
+    elif isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+            graph = parsed if isinstance(parsed, dict) else {}
+        except Exception:
+            graph = {}
+    else:
+        graph = {}
+
+    nodes = graph.get("nodes")
+    edges = graph.get("edges")
+    viewport = graph.get("viewport")
+    return {
+        "nodes": nodes if isinstance(nodes, list) else [],
+        "edges": edges if isinstance(edges, list) else [],
+        "viewport": viewport if isinstance(viewport, dict) else {"x": 0, "y": 0, "zoom": 0.82},
+    }
 
 
 def _create_workflow_version(supabase, workflow_id: str, user_id: str, name: str, graph_data: dict) -> dict:

@@ -5,6 +5,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app.dependencies import get_current_user, get_supabase
+from app.schemas.workflow import WorkflowCreate, WorkflowListItem, WorkflowResponse
 from app.services.workspace_service import (
     ADMIN_ROLES,
     WORKSPACE_ROLES,
@@ -300,6 +301,61 @@ async def create_project(workspace_id: str, payload: dict, user: dict = Depends(
     supabase.table("workspace_projects").insert(row).execute()
     log_activity(supabase, workspace_id, user["id"], "project.created", "project", row["id"], {"name": name})
     return row
+
+
+@router.get("/projects/{project_id}/workflows", response_model=list[WorkflowListItem])
+async def list_project_workflows(project_id: str, user: dict = Depends(get_current_user), supabase=Depends(get_supabase)):
+    from app.api.routes.workflows import _build_list_item, _project_name_map, _workflow_status_map
+
+    project = _get_project(supabase, project_id)
+    require_workspace_member(supabase, user, project["workspace_id"])
+    rows = (
+        supabase.table("workflows")
+        .select("id, name, description, graph_data, updated_at, workspace_id, project_id")
+        .eq("workspace_id", project["workspace_id"])
+        .eq("project_id", project_id)
+        .order("updated_at", desc=True)
+        .execute()
+        .data or []
+    )
+    project_names = _project_name_map(supabase, rows)
+    statuses = _workflow_status_map(supabase, rows)
+    return [_build_list_item(row, supabase, project_names, statuses) for row in rows]
+
+
+@router.post("/projects/{project_id}/workflows", response_model=WorkflowResponse)
+async def create_project_workflow(
+    project_id: str,
+    payload: WorkflowCreate,
+    user: dict = Depends(get_current_user),
+    supabase=Depends(get_supabase),
+):
+    from app.api.routes.workflows import _build_response, _create_workflow_version
+
+    project = _get_project(supabase, project_id)
+    workspace_id, _ = require_workspace_role(supabase, user, project["workspace_id"], WRITE_ROLES)
+    wf_id = str(uuid.uuid4())
+    now = now_iso()
+    graph_data = {
+        "nodes": [n.model_dump() for n in payload.nodes],
+        "edges": [e.model_dump() for e in payload.edges],
+        "viewport": payload.viewport.model_dump(),
+    }
+    row = {
+        "id": wf_id,
+        "user_id": user["id"],
+        "name": payload.name,
+        "description": payload.description,
+        "graph_data": graph_data,
+        "workspace_id": workspace_id,
+        "project_id": project_id,
+        "created_at": now,
+        "updated_at": now,
+    }
+    supabase.table("workflows").insert(row).execute()
+    _create_workflow_version(supabase, wf_id, user["id"], payload.name, graph_data)
+    log_activity(supabase, workspace_id, user["id"], "workflow.created", "workflow", wf_id, {"name": payload.name, "project_id": project_id})
+    return _build_response(wf_id, payload.name, payload.description, graph_data, user["id"], now, now, workspace_id, project_id)
 
 
 @router.patch("/projects/{project_id}")

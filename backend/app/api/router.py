@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from app.api.routes import (
+    ai,
     auth,
     dashboards,
     debug,
@@ -33,3 +34,4 @@ api_router.include_router(platform.router, tags=["Platform"])
 api_router.include_router(auth.router, tags=["Auth"])
 api_router.include_router(debug.router, prefix="", tags=["Debug"])
 api_router.include_router(join.router, tags=["Join"])
+api_router.include_router(ai.router, prefix="/ai", tags=["AI"])

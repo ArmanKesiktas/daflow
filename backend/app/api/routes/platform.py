@@ -229,19 +229,24 @@ def _validate_graph(graph: dict) -> dict:
         node_id = node.get("id")
         node_type = node.get("type")
         config = (node.get("data") or {}).get("config") or {}
-        if node_type == "file_upload" and not (config.get("file_id") or config.get("storage_path")):
+        operation_types = _category_operation_types(config) if node_type == "category_node" else []
+        is_source_node = node_type in {"file_upload", "database_query"} or any(item in {"file_upload", "database_query"} for item in operation_types)
+        is_output_node = node_type in {"dashboard", "report"} or any(item in {"dashboard", "report"} for item in operation_types)
+        is_chart_node = bool(node_type and node_type.endswith("_chart")) or any(str(item).endswith("_chart") for item in operation_types)
+
+        if (node_type == "file_upload" or "file_upload" in operation_types) and not (config.get("file_id") or config.get("storage_path")):
             errors.append({"code": "missing_file", "message": "File Upload node needs a dataset.", "node_id": node_id})
-        if node_type == "database_query":
+        if node_type == "database_query" or "database_query" in operation_types:
             if not (config.get("connector_id") or config.get("connection_string") or config.get("host")):
                 errors.append({"code": "missing_database_connection", "message": "Database Query node needs a connector or connection details.", "node_id": node_id})
-        if node_type not in {"file_upload", "database_query"} and incoming.get(node_id, 0) == 0:
+        if not is_source_node and incoming.get(node_id, 0) == 0:
             warnings.append({"code": "no_input", "message": "Node has no input connection.", "node_id": node_id})
-        if node_type in {"dashboard", "report"} and incoming.get(node_id, 0) == 0:
+        if is_output_node and incoming.get(node_id, 0) == 0:
             errors.append({"code": "output_without_input", "message": "Output node is not connected to analysis results.", "node_id": node_id})
-        if node_type and node_type.endswith("_chart") and incoming.get(node_id, 0) == 0:
+        if is_chart_node and incoming.get(node_id, 0) == 0:
             warnings.append({"code": "chart_without_input", "message": "Chart node has no input data.", "node_id": node_id})
 
-    if nodes and not any(node.get("type") in {"dashboard", "report"} for node in nodes):
+    if nodes and not any(_node_contains_output(node) for node in nodes):
         suggestions.append({"code": "add_output", "message": "Add a dashboard or report node to use the results.", "node_id": None})
 
     try:
@@ -257,6 +262,27 @@ def _validate_graph(graph: dict) -> dict:
             warnings.append({"code": "chart_to_chart", "message": "Chart-to-chart connections rarely produce useful output.", "node_id": target.get("id")})
 
     return {"valid": not errors, "errors": errors, "warnings": warnings, "suggestions": suggestions}
+
+
+def _category_operation_types(config: dict[str, Any]) -> list[str]:
+    raw = config.get("operations")
+    if not isinstance(raw, list):
+        return []
+    result: list[str] = []
+    for item in raw:
+        if isinstance(item, str):
+            result.append(item)
+        elif isinstance(item, dict) and item.get("type"):
+            result.append(str(item.get("type")))
+    return result
+
+
+def _node_contains_output(node: dict[str, Any]) -> bool:
+    node_type = node.get("type")
+    if node_type in {"dashboard", "report"}:
+        return True
+    config = (node.get("data") or {}).get("config") or {}
+    return any(item in {"dashboard", "report"} for item in _category_operation_types(config))
 
 
 # ── Publish links ─────────────────────────────────────────────────────────────

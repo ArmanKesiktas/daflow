@@ -5,11 +5,13 @@ and manage SecureShare links for dashboard executions.
 from fastapi import APIRouter, Depends, HTTPException, Header, Query
 import base64
 import json
+from typing import Any
 
 from app.dependencies import get_current_user, get_supabase
 from app.services.secure_share import (
     create_content_share,
     delete_content_share,
+    has_content_permission,
     list_active_content_shares_for_current_user,
 )
 from app.services.workspace_service import is_workspace_not_ready, require_workspace_member
@@ -38,6 +40,142 @@ def _get_dashboard_execution(supabase, execution_id: str) -> dict:
     if not row:
         raise HTTPException(404, "Dashboard not found")
     return row
+
+
+def _require_dashboard_access(supabase, user: dict, execution_row: dict, permission: str = "view") -> None:
+    if str(execution_row.get("user_id")) == str(user.get("id")):
+        return
+    workspace_id = execution_row.get("workspace_id")
+    if workspace_id:
+        require_workspace_member(supabase, user, workspace_id)
+        return
+    allowed, reason = has_content_permission(
+        supabase,
+        user,
+        "dashboard",
+        str(execution_row.get("id")),
+        execution_row.get("user_id"),
+        permission,
+    )
+    if not allowed:
+        raise HTTPException(403, reason)
+
+
+def _column_names(columns: Any) -> list[str]:
+    if not isinstance(columns, list):
+        return []
+    names: list[str] = []
+    for column in columns:
+        if isinstance(column, dict) and column.get("name") is not None:
+            names.append(str(column.get("name")))
+        elif isinstance(column, str):
+            names.append(column)
+    return names
+
+
+def _chart_type(panel_type: Any) -> str:
+    value = str(panel_type or "").lower()
+    if "line" in value or "time" in value or "trend" in value:
+        return "line"
+    if "area" in value:
+        return "area"
+    if "pie" in value:
+        return "pie"
+    if "donut" in value:
+        return "donut"
+    if "scatter" in value or "bubble" in value:
+        return "scatter"
+    if "heatmap" in value or "correlation" in value:
+        return "heatmap"
+    if "gauge" in value or "kpi" in value or "stat" in value:
+        return "gauge"
+    if "radar" in value:
+        return "radar"
+    return "bar"
+
+
+def _filter_kind(filter_type: Any) -> str:
+    value = str(filter_type or "").lower()
+    if value in {"range", "date_range", "boolean", "multi_select"}:
+        return value
+    if value in {"numeric", "number"}:
+        return "range"
+    if value in {"date", "datetime"}:
+        return "date_range"
+    if value in {"bool"}:
+        return "boolean"
+    return "multi_select"
+
+
+def _grid_number(value: Any, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _dashboard_definition(dashboard_config: dict) -> dict:
+    source_data = dashboard_config.get("source_data") if isinstance(dashboard_config.get("source_data"), dict) else {}
+    columns = source_data.get("columns", [])
+    row_count = source_data.get("row_count") if isinstance(source_data.get("row_count"), int) else 0
+    panels = dashboard_config.get("panels") if isinstance(dashboard_config.get("panels"), list) else []
+
+    charts: list[dict] = []
+    layout: list[dict] = []
+    for index, panel in enumerate(panels):
+        if not isinstance(panel, dict):
+            continue
+        chart_id = str(panel.get("id") or panel.get("node_id") or f"chart_{index + 1}")
+        charts.append({
+            "id": chart_id,
+            "type": _chart_type(panel.get("type")),
+            "title": str(panel.get("title") or f"Chart {index + 1}"),
+            "library": "deprecated",
+            "echartsOption": None,
+            # Mobile cannot run the web ECharts bridge directly. Keep the
+            # original dashboard panel payload so the native app can render the
+            # same chart card with React Native SVG instead of showing a
+            # placeholder.
+            "legacyPanel": panel,
+            "datasetMeta": {
+                "sourceNodeId": str(panel.get("node_id") or ""),
+                "columns": _column_names(columns),
+                "rowCount": row_count,
+            },
+        })
+        raw_layout = panel.get("layout") if isinstance(panel.get("layout"), dict) else {}
+        layout.append({
+            "chartId": chart_id,
+            "x": _grid_number(raw_layout.get("x"), (index % 2) * 6),
+            "y": _grid_number(raw_layout.get("y"), (index // 2) * 4),
+            "w": _grid_number(raw_layout.get("w"), 6),
+            "h": _grid_number(raw_layout.get("h"), 4),
+        })
+
+    filters = []
+    for item in dashboard_config.get("filters") or []:
+        if not isinstance(item, dict):
+            continue
+        filters.append({
+            "column": str(item.get("column") or ""),
+            "kind": _filter_kind(item.get("kind") or item.get("type")),
+            "label": str(item.get("label") or item.get("column") or "Filter"),
+        })
+
+    return {
+        "title": str(dashboard_config.get("title") or "Dashboard"),
+        "language": "tr" if str(dashboard_config.get("language") or "").lower() == "tr" else "en",
+        "layout": layout,
+        "charts": charts,
+        "filters": filters,
+        "datasetMeta": {
+            "sourceNodeId": "",
+            "columns": _column_names(columns),
+            "rowCount": row_count,
+        },
+        "schemaVersion": 1,
+        "generatedAt": str(dashboard_config.get("generated_at") or ""),
+    }
 
 
 @router.get("/")
@@ -190,6 +328,20 @@ async def shared_with_me(
 
     result.sort(key=lambda item: item["created_at"], reverse=True)
     return result
+
+
+@router.get("/{execution_id}")
+async def get_dashboard(
+    execution_id: str,
+    user: dict = Depends(get_current_user),
+    supabase=Depends(get_supabase),
+):
+    exec_row = _get_dashboard_execution(supabase, execution_id)
+    _require_dashboard_access(supabase, user, exec_row, "view")
+    dashboard_config = _dashboard_config_for_execution(supabase, execution_id)
+    if not dashboard_config:
+        raise HTTPException(404, "Dashboard not found")
+    return _dashboard_definition(dashboard_config)
 
 
 @router.post("/{execution_id}/shares")

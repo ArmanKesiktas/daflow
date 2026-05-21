@@ -73,6 +73,8 @@ class WorkflowListItem(BaseModel):
     name: str
     description: Optional[str] = None
     node_count: int = 0
+    status: str = "idle"
     updated_at: datetime
     workspace_id: Optional[str] = None
     project_id: Optional[str] = None
+    project_name: Optional[str] = None

@@ -36,10 +36,13 @@ from app.nodes.big_data.processing import (
 
 # ── Utility ──────────────────────────────────────────────────────────────────
 from app.nodes.utility.route_node import RouteNodeProcessor
+from app.nodes.utility.code_sql import CodeSQLProcessor
+from app.nodes.utility.category_node import CategoryNodeProcessor
 
 # ── Output ───────────────────────────────────────────────────────────────────
 from app.nodes.output.dashboard_builder import DashboardBuilderProcessor
 from app.nodes.output.report_builder import ReportBuilderProcessor
+from app.nodes.output.export import OutputExportProcessor
 
 # ── ML & visualization ───────────────────────────────────────────────────────
 from app.nodes.ml.train_test_split import TrainTestSplitProcessor
@@ -76,7 +79,9 @@ NODE_REGISTRY: dict[str, BaseNodeProcessor] = {
     "large_dataset_profiler":   LargeDatasetProfilerProcessor(),
 
     # Utility
+    "category_node":            CategoryNodeProcessor(),
     "route_node":               RouteNodeProcessor(),
+    "code_sql":                 CodeSQLProcessor(),
 
     # Machine learning
     "train_test_split":         TrainTestSplitProcessor(),
@@ -135,4 +140,5 @@ NODE_REGISTRY: dict[str, BaseNodeProcessor] = {
     # Output
     "dashboard":                DashboardBuilderProcessor(),
     "report":                   ReportBuilderProcessor(),
+    "export_output":            OutputExportProcessor(),
 }
