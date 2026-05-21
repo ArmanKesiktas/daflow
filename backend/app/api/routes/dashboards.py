@@ -5,6 +5,7 @@ and manage SecureShare links for dashboard executions.
 from fastapi import APIRouter, Depends, HTTPException, Header, Query
 import base64
 import json
+from types import SimpleNamespace
 from typing import Any
 
 from app.dependencies import get_current_user, get_supabase
@@ -18,15 +19,12 @@ from app.services.workspace_service import is_workspace_not_ready, require_works
 
 router = APIRouter()
 
+DASHBOARD_LIST_LIMIT = 100
+QUERY_CHUNK_SIZE = 50
+
 
 def _dashboard_config_for_execution(supabase, execution_id: str) -> dict | None:
-    node_result = (
-        supabase.table("node_execution_results")
-        .select("output_json")
-        .eq("execution_id", execution_id)
-        .eq("status", "success")
-        .execute()
-    )
+    node_result = _dashboard_node_outputs_for_executions(supabase, [execution_id])
     for row in node_result.data or []:
         output = row.get("output_json") or {}
         dashboard_config = output.get("dashboard_config")
@@ -114,6 +112,62 @@ def _grid_number(value: Any, default: int) -> int:
         return default
 
 
+def _chunks(values: list[str], size: int = QUERY_CHUNK_SIZE):
+    for index in range(0, len(values), size):
+        yield values[index:index + size]
+
+
+def _dashboard_node_outputs_for_executions(supabase, execution_ids: list[str]):
+    if not execution_ids:
+        return SimpleNamespace(data=[])
+
+    rows: list[dict] = []
+    for chunk in _chunks(execution_ids):
+        try:
+            result = (
+                supabase.table("node_execution_results")
+                .select("execution_id, output_json")
+                .eq("status", "success")
+                .eq("node_type", "dashboard")
+                .in_("execution_id", chunk)
+                .execute()
+            )
+        except AttributeError:
+            # DevStore compatibility only. Production Supabase supports in_().
+            result = (
+                supabase.table("node_execution_results")
+                .select("execution_id, output_json")
+                .eq("status", "success")
+                .eq("node_type", "dashboard")
+                .execute()
+            )
+            filtered = [row for row in (result.data or []) if row.get("execution_id") in set(chunk)]
+            rows.extend(filtered)
+            continue
+        rows.extend(result.data or [])
+
+    return SimpleNamespace(data=rows)
+
+
+def _workflow_name_map(supabase, workflow_ids: set[str]) -> dict[str, str]:
+    if not workflow_ids:
+        return {}
+    rows: list[dict] = []
+    for chunk in _chunks(sorted(workflow_ids)):
+        try:
+            result = (
+                supabase.table("workflows")
+                .select("id, name")
+                .in_("id", chunk)
+                .execute()
+            )
+            rows.extend(result.data or [])
+        except AttributeError:
+            result = supabase.table("workflows").select("id, name").execute()
+            rows.extend([row for row in (result.data or []) if row.get("id") in set(chunk)])
+    return {str(row.get("id")): str(row.get("name") or "Untitled") for row in rows}
+
+
 def _dashboard_definition(dashboard_config: dict) -> dict:
     source_data = dashboard_config.get("source_data") if isinstance(dashboard_config.get("source_data"), dict) else {}
     columns = source_data.get("columns", [])
@@ -185,11 +239,7 @@ async def list_dashboards(
     user: dict = Depends(get_current_user),
     supabase=Depends(get_supabase),
 ):
-    """
-    Return a list of executions that contain a dashboard node output.
-    Scans node_execution_results for rows with a non-null dashboard_config key
-    in output_json, then enriches each with workflow name.
-    """
+    """Return successful executions that contain a dashboard node output."""
     try:
         query = supabase.table("workflow_executions").select("id, workflow_id, created_at, status, workspace_id, project_id")
         if workspace_id:
@@ -199,7 +249,7 @@ async def list_dashboards(
                 query = query.eq("project_id", project_id)
         else:
             query = query.eq("user_id", user["id"])
-        exec_result = query.eq("status", "success").order("created_at", desc=True).execute()
+        exec_result = query.eq("status", "success").order("created_at", desc=True).limit(DASHBOARD_LIST_LIMIT).execute()
     except HTTPException as exc:
         if not is_workspace_not_ready(exc):
             raise
@@ -209,6 +259,7 @@ async def list_dashboards(
             .eq("user_id", user["id"])
             .eq("status", "success")
             .order("created_at", desc=True)
+            .limit(DASHBOARD_LIST_LIMIT)
             .execute()
         )
     executions = exec_result.data or []
@@ -220,17 +271,8 @@ async def list_dashboards(
     # Build a quick lookup: exec_id → (workflow_id, created_at)
     exec_map = {e["id"]: e for e in executions}
 
-    # DevStoreClient does not support `.in_()`, so fetch rows and filter in Python.
-    node_result = (
-        supabase.table("node_execution_results")
-        .select("execution_id, output_json")
-        .eq("status", "success")
-        .execute()
-    )
-    node_rows = [
-        row for row in (node_result.data or [])
-        if row.get("execution_id") in exec_map
-    ]
+    node_result = _dashboard_node_outputs_for_executions(supabase, exec_ids)
+    node_rows = node_result.data or []
 
     # Find executions that have a dashboard_config in any node output
     dashboard_exec_ids: dict[str, dict] = {}
@@ -246,13 +288,7 @@ async def list_dashboards(
     if not dashboard_exec_ids:
         return []
 
-    # DevStoreClient does not support `.in_()`, so fetch workflows and filter in Python.
-    wf_result = supabase.table("workflows").select("id, name").execute()
-    wf_map = {
-        w["id"]: w["name"]
-        for w in (wf_result.data or [])
-        if w.get("id") in {exec_map[eid]["workflow_id"] for eid in dashboard_exec_ids}
-    }
+    wf_map = _workflow_name_map(supabase, {str(exec_map[eid]["workflow_id"]) for eid in dashboard_exec_ids})
 
     items = []
     for exec_id, dc in dashboard_exec_ids.items():
@@ -262,6 +298,8 @@ async def list_dashboards(
             "execution_id": exec_id,
             "workflow_id": wf_id,
             "workflow_name": wf_map.get(wf_id, "Untitled"),
+            "workspace_id": ex.get("workspace_id"),
+            "project_id": ex.get("project_id"),
             "title": dc.get("title", "Dashboard"),
             "panel_count": len(dc.get("panels", [])),
             "created_at": ex["created_at"],

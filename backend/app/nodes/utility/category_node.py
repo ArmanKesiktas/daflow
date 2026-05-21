@@ -17,12 +17,16 @@ class CategoryNodeProcessor(BaseNodeProcessor):
     output_schema = {
         "dataframe": "DataFrame",
         "statistics": "dict",
+        "missing_summary": "dict",
+        "duplicate_summary": "dict",
+        "column_types": "dict",
         "anomaly_summary": "dict",
         "correlation_matrix": "dict",
         "distributions": "dict",
         "chart_panel": "dict",
         "chart_panels": "list",
         "category_summary": "dict",
+        "category_errors": "list",
     }
 
     def execute(self, inputs: Dict[str, Any], config: Dict[str, Any]) -> Dict[str, Any]:
@@ -35,6 +39,7 @@ class CategoryNodeProcessor(BaseNodeProcessor):
         current: Dict[str, Any] = dict(inputs)
         chart_panels: List[Dict[str, Any]] = []
         executed: List[str] = []
+        errors: List[Dict[str, str]] = []
 
         for operation in operations:
             node_type = str(operation.get("type") or "").strip()
@@ -43,11 +48,16 @@ class CategoryNodeProcessor(BaseNodeProcessor):
 
             processor = NODE_REGISTRY.get(node_type)
             if processor is None:
-                raise ValueError(f"No processor registered for category operation '{node_type}'")
+                errors.append({"operation": node_type, "error": f"No processor registered for category operation '{node_type}'"})
+                continue
 
             op_config = dict(operation.get("config") or {})
             op_config.update(_shared_config(config))
-            output = processor.execute(current, op_config)
+            try:
+                output = processor.execute(current, op_config)
+            except Exception as exc:
+                errors.append({"operation": node_type, "error": f"{type(exc).__name__}: {exc}"})
+                continue
             if not isinstance(output, dict):
                 output = {}
 
@@ -69,7 +79,10 @@ class CategoryNodeProcessor(BaseNodeProcessor):
             "operation_count": len(executed),
             "operations": executed,
             "category": config.get("node_category") or config.get("category"),
+            "error_count": len(errors),
         }
+        if errors:
+            current["category_errors"] = errors
         return current
 
 

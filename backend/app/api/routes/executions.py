@@ -4,6 +4,7 @@ and retrieve per-node results.
 """
 import asyncio
 import json
+import logging
 import time
 import uuid
 from datetime import datetime, timezone
@@ -19,6 +20,7 @@ from app.services.workspace_service import log_activity
 from app.services.workspace_service import require_workspace_member
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 class _ExecutionCancelled(Exception):
@@ -686,14 +688,17 @@ def _execute_workflow_task(
                 patch["error_message"] = node_summary["error"]
             supabase.table("node_execution_results").update(patch).eq("execution_id", exec_id).eq("node_id", node_id).execute()
 
+        # Auto-save report if workflow contains a report node
+        report_save_summary = _auto_save_report(supabase, exec_id, workflow_id, workflow_name, graph_data, engine)
+        result_summary = dict(summary)
+        if report_save_summary:
+            result_summary.update(report_save_summary)
+
         supabase.table("workflow_executions").update({
             "status": "success",
             "completed_at": datetime.now(timezone.utc).isoformat(),
-            "result_summary": summary,
+            "result_summary": result_summary,
         }).eq("id", exec_id).execute()
-
-        # Auto-save report if workflow contains a report node
-        _auto_save_report(supabase, exec_id, workflow_id, workflow_name, graph_data, engine)
 
     except _ExecutionCancelled:
         supabase.table("workflow_executions").update({
@@ -863,17 +868,43 @@ def _fallback_execution_insights(report_data: dict, language: str) -> str:
 def _auto_save_report(
     supabase, exec_id: str, workflow_id: str, workflow_name: str,
     graph_data: Dict, engine
-) -> None:
+) -> dict:
     """If the workflow has a report node, persist its output to the reports table."""
     report_nodes = [n for n in graph_data.get("nodes", []) if n.get("type") == "report"]
     if not report_nodes:
-        return
+        return {}
 
     report_node_id = report_nodes[0]["id"]
     report_output = engine.node_outputs.get(report_node_id, {})
     report_data = report_output.get("report_data")
     if not report_data:
-        return
+        message = "Report node did not produce report_data."
+        logger.warning("Report auto-save skipped for execution %s: %s", exec_id, message)
+        return {"report_save_error": message}
+
+    if not report_data.get("sections"):
+        from app.api.routes.reports import _build_report_data
+
+        node_types = {node.get("id"): node.get("type", "unknown") for node in graph_data.get("nodes", [])}
+        aggregate_report = _build_report_data(
+            execution_id=exec_id,
+            workflow_name=workflow_name,
+            title=report_data.get("title") or f"Analysis Report — {workflow_name}",
+            node_results=[
+                {
+                    "node_id": node_id,
+                    "node_type": node_types.get(node_id, "unknown"),
+                    "output_json": output,
+                }
+                for node_id, output in engine.node_outputs.items()
+                if isinstance(output, dict)
+            ],
+        )
+        report_data = {
+            **report_data,
+            "metadata": report_data.get("metadata") or aggregate_report.get("metadata", {}),
+            "sections": aggregate_report.get("sections", []),
+        }
 
     # Get user_id from the execution row
     try:
@@ -888,8 +919,9 @@ def _auto_save_report(
     now = datetime.now(timezone.utc).isoformat()
 
     try:
+        report_id = str(uuid.uuid4())
         insert_payload = {
-            "id":           str(uuid.uuid4()),
+            "id":           report_id,
             "execution_id": exec_id,
             "workflow_id":  workflow_id,
             "user_id":      user_id,
@@ -903,5 +935,17 @@ def _auto_save_report(
             insert_payload["workspace_id"] = exec_data.get("workspace_id")
             insert_payload["project_id"] = exec_data.get("project_id")
         supabase.table("reports").insert(insert_payload).execute()
-    except Exception:
-        pass  # Never crash the execution because of report saving
+    except Exception as exc:
+        message = f"Report could not be saved: {exc}"
+        logger.exception("Report auto-save failed for execution %s", exec_id)
+        return {"report_save_error": message}
+
+    try:
+        output_with_report_id = _serialize_node_output(report_output)
+        output_with_report_id["report_id"] = report_id
+        supabase.table("node_execution_results").update({
+            "output_json": output_with_report_id,
+        }).eq("execution_id", exec_id).eq("node_id", report_node_id).execute()
+    except Exception as exc:
+        logger.warning("Report saved for execution %s, but node output could not be linked: %s", exec_id, exc)
+    return {"report_id": report_id}

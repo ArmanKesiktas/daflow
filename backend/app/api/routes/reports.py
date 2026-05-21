@@ -189,7 +189,20 @@ async def get_report_json(
 ):
     """Return the canonical JSON report data."""
     row = _get_report_for_access(report_id, user, supabase, "view")
-    return _json_safe(row.get("report_data", {}))
+    report_data = row.get("report_data", {}) if isinstance(row.get("report_data"), dict) else {}
+    if not report_data.get("sections") and row.get("execution_id"):
+        rebuilt = _rebuild_report_data_from_execution(row, supabase)
+        if rebuilt.get("sections"):
+            report_data = {
+                **report_data,
+                "metadata": report_data.get("metadata") or rebuilt.get("metadata", {}),
+                "sections": rebuilt.get("sections", []),
+            }
+            try:
+                supabase.table("reports").update({"report_data": _json_safe(report_data)}).eq("id", report_id).execute()
+            except Exception:
+                pass
+    return _json_safe(report_data)
 
 
 @router.get("/{report_id}/export-permission")
@@ -361,6 +374,28 @@ def _check_report_export_permission(report_row: dict, user: dict, supabase) -> N
     )
 
 
+def _rebuild_report_data_from_execution(report_row: dict, supabase) -> dict:
+    execution_id = report_row.get("execution_id")
+    if not execution_id:
+        return {}
+    workflow_name = "Untitled Workflow"
+    if report_row.get("workflow_id"):
+        wf_row = supabase.table("workflows").select("name").eq("id", report_row.get("workflow_id")).single().execute()
+        workflow_name = (wf_row.data or {}).get("name") or workflow_name
+    node_results = (
+        supabase.table("node_execution_results")
+        .select("node_id, node_type, output_json")
+        .eq("execution_id", execution_id)
+        .execute()
+    )
+    return _build_report_data(
+        execution_id=execution_id,
+        workflow_name=workflow_name,
+        title=report_row.get("title") or f"Analysis Report — {workflow_name}",
+        node_results=node_results.data or [],
+    )
+
+
 def _build_report_data(
     execution_id: str,
     workflow_name: str,
@@ -394,6 +429,10 @@ def _build_report_data(
             meta = output.get("metadata", {})
             if meta:
                 metadata.update(meta)
+            continue
+
+        if node_type == "category_node":
+            sections.extend(_category_output_sections(node_result.get("node_id", ""), output))
             continue
 
         stype = section_type_map.get(node_type)
@@ -451,6 +490,49 @@ def _build_report_data(
         "metadata": metadata,
         "sections": sections,
     }
+
+
+def _category_output_sections(node_id: str, output: dict) -> list[dict]:
+    """Expand composite category-node outputs into normal report sections."""
+    section_specs = [
+        ("statistics", "Statistics", output.get("statistics")),
+        ("missing_value", "Missing Value", output.get("missing_summary")),
+        ("duplicate_detection", "Duplicate Detection", output.get("duplicate_summary")),
+        ("column_type_detection", "Column Type Detection", output.get("column_types")),
+        ("anomaly_detection", "Anomaly Detection", output.get("anomaly_summary")),
+        ("distribution", "Distribution", output.get("distributions")),
+        ("chunk_processing", "Chunk Processing", output.get("chunk_summary")),
+        ("mapreduce_aggregation", "MapReduce Aggregation", output.get("mapreduce_summary")),
+        ("spark_groupby", "Spark GroupBy", output.get("spark_groupby_summary") or output.get("group_by_summary")),
+        ("large_dataset_profiler", "Large Dataset Profiler", output.get("profiler_summary")),
+    ]
+    if output.get("correlation_matrix") or output.get("strong_pairs"):
+        section_specs.append(("correlation", "Correlation", {
+            "correlation_matrix": output.get("correlation_matrix", {}),
+            "strong_pairs": output.get("strong_pairs", []),
+            "method": output.get("method", "pearson"),
+        }))
+
+    sections: list[dict] = []
+    for section_type, label, data in section_specs:
+        if not data:
+            continue
+        sections.append({
+            "section_type": section_type,
+            "node_id": node_id,
+            "node_label": label,
+            "data": data,
+        })
+
+    errors = output.get("category_errors")
+    if isinstance(errors, list) and errors:
+        sections.append({
+            "section_type": "category_warnings",
+            "node_id": node_id,
+            "node_label": "Category Warnings",
+            "data": {"errors": errors},
+        })
+    return sections
 
 
 def _json_safe(value: Any) -> Any:

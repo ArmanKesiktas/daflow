@@ -649,6 +649,11 @@ def _create_workflow_version(supabase, workflow_id: str, user_id: str, name: str
 def _has_workflow_permission(supabase, user: dict, workflow_id: str, permission: str) -> tuple[bool, str]:
     """Check if user has permission to access a workflow (owner or via share)."""
     try:
+        uuid.UUID(str(workflow_id))
+    except (TypeError, ValueError):
+        return False, "Workflow not found"
+
+    try:
         row = supabase.table("workflows").select("user_id, workspace_id").eq("id", workflow_id).single().execute().data
     except Exception as exc:
         message = str(exc)
