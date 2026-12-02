@@ -1,9 +1,14 @@
-import asyncio
-import json
+from math import isfinite
 from typing import Any, Dict, List
 
 from app.nodes.base import BaseNodeProcessor
-from app.config import settings
+from app.services.ai_text import generate_ai_text
+
+
+def _metric(value: Any, digits: int = 3) -> str:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value):
+        return f"{value:.{digits}f}"
+    return "N/A"
 
 
 def _build_prompt(report_data: Dict[str, Any]) -> str:
@@ -24,10 +29,10 @@ def _build_prompt(report_data: Dict[str, Any]) -> str:
             for col, s in data.items():
                 if isinstance(s, dict):
                     lines.append(
-                        f"  {col}: mean={s.get('mean', 'N/A'):.3f}, "
-                        f"std={s.get('std', 'N/A'):.3f}, "
-                        f"skewness={s.get('skewness', 'N/A'):.3f}, "
-                        f"kurtosis={s.get('kurtosis', 'N/A'):.3f}"
+                        f"  {col}: mean={_metric(s.get('mean'))}, "
+                        f"std={_metric(s.get('std'))}, "
+                        f"skewness={_metric(s.get('skewness'))}, "
+                        f"kurtosis={_metric(s.get('kurtosis'))}"
                         + (f", NOT normal (p={s.get('shapiro_p', 'N/A')})"
                            if s.get("is_normal") is False else "")
                     )
@@ -37,7 +42,7 @@ def _build_prompt(report_data: Dict[str, Any]) -> str:
             for col, info in data.items():
                 if isinstance(info, dict) and info.get("missing_count", 0) > 0:
                     lines.append(
-                        f"  {col}: {info['missing_count']} missing ({info.get('missing_pct', 0):.1f}%)"
+                        f"  {col}: {info['missing_count']} missing ({_metric(info.get('missing_pct'), 1)}%)"
                     )
 
         elif stype == "anomaly_detection" and data:
@@ -61,7 +66,7 @@ def _build_prompt(report_data: Dict[str, Any]) -> str:
             lines.append("=== Duplicate Rows ===")
             lines.append(
                 f"  {data.get('duplicate_count', 0)} duplicates "
-                f"({data.get('duplicate_pct', 0):.1f}% of data)"
+                f"({_metric(data.get('duplicate_pct'), 1)}% of data)"
             )
 
     return "\n".join(lines)
@@ -76,8 +81,6 @@ class AIInsightsProcessor(BaseNodeProcessor):
     the structured outputs produced by upstream algorithm nodes.
 
     Config keys:
-        provider    (str): "gemini" | "openai" (default from settings)
-        api_key     (str): override API key; falls back to settings
         language    (str): output language, e.g. "English" | "Turkish" (default "English")
     """
 
@@ -89,41 +92,10 @@ class AIInsightsProcessor(BaseNodeProcessor):
         if not report_data:
             raise ValueError("AIInsightsNode: 'report_data' input is required")
 
-        provider: str = config.get("provider", settings.DEFAULT_AI_PROVIDER)
-        api_key: str = config.get("api_key", "")
         language: str = config.get("language", "English")
 
-        # Resolve effective key
-        effective_key = api_key or (
-            settings.GEMINI_API_KEY if provider == "gemini" else settings.OPENAI_API_KEY
-        )
-
-        if not effective_key:
-            placeholder = (
-                "AI insights are not available because no API key is configured.\n\n"
-                "To enable AI insights, set GEMINI_API_KEY or OPENAI_API_KEY in the backend "
-                ".env file, or enter a key directly in the node configuration panel."
-            )
-            updated_report = {
-                **report_data,
-                "sections": report_data.get("sections", []) + [
-                    {
-                        "section_type": "ai_insights",
-                        "node_id": "ai_insights",
-                        "node_label": "AI Insights",
-                        "data": {},
-                        "content": placeholder,
-                    }
-                ],
-            }
-            return {"insights": placeholder, "report_data": updated_report}
-
         prompt = self._full_prompt(_build_prompt(report_data), language)
-
-        if provider == "gemini":
-            insights = self._call_gemini(prompt, effective_key)
-        else:
-            insights = self._call_openai(prompt, effective_key)
+        insights = generate_ai_text(prompt)
 
         # Attach insights back into report_data
         updated_report = {
@@ -210,34 +182,3 @@ RULES:
 - Do NOT add extra sections beyond the 6 listed.
 - Markdown formatting only: ## for section headers, - for bullets, **bold** for emphasis, numbers for the recommendations list.
 """
-
-    # ── API callers ───────────────────────────────────────────
-
-    def _call_gemini(self, prompt: str, api_key: str) -> str:
-        try:
-            from google import genai
-            client = genai.Client(api_key=api_key)
-            response = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=prompt,
-            )
-            return response.text
-        except Exception as exc:
-            return f"[Gemini API error: {exc}]"
-
-    def _call_openai(self, prompt: str, api_key: str) -> str:
-        try:
-            from openai import OpenAI
-            client = OpenAI(api_key=api_key)
-            response = client.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=[
-                    {"role": "system", "content": "You are a professional data analyst."},
-                    {"role": "user", "content": prompt},
-                ],
-                temperature=0.3,
-                max_tokens=1200,
-            )
-            return response.choices[0].message.content
-        except Exception as exc:
-            return f"[OpenAI API error: {exc}]"

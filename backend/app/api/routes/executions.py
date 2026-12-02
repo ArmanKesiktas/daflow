@@ -12,10 +12,12 @@ from typing import Any, Dict
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from starlette.concurrency import run_in_threadpool
 
 from app.core.execution_engine import WorkflowExecutionEngine
 from app.dependencies import get_current_user, get_supabase
 from app.schemas.execution import ExecutionStatusResponse, NodeResultResponse
+from app.services.ai_text import AIRequestFailed, AIUnavailable, generate_ai_text
 from app.services.workspace_service import log_activity
 from app.services.workspace_service import require_workspace_member
 
@@ -377,10 +379,8 @@ async def generate_ai_summary(
 
     raw_language: str = (payload or {}).get("language", "English")
     language = "Turkish" if str(raw_language).lower().startswith("tr") else "English"
-    provider: str = (payload or {}).get("provider", "gemini")
     dashboard_context = _build_dashboard_ai_context(exec_row, node_result.data or [], language)
 
-    from app.config import settings
     processor = AIInsightsProcessor()
     prompt = processor._full_prompt(
         _build_prompt(report_data)
@@ -390,11 +390,8 @@ async def generate_ai_summary(
     )
 
     try:
-        if provider == "openai":
-            insights = processor._call_openai(prompt, settings.OPENAI_API_KEY)
-        else:
-            insights = processor._call_gemini(prompt, settings.GEMINI_API_KEY)
-    except Exception:
+        insights = await run_in_threadpool(generate_ai_text, prompt)
+    except (AIRequestFailed, AIUnavailable):
         insights = _fallback_execution_insights(report_data, language)
 
     return {"insights": insights}

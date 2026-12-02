@@ -333,8 +333,9 @@ export default function ReportDetailPage() {
         const el = document.getElementById('ai-insights-inline')
         el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
       }, 100)
-    } catch {
-      toast.error(t('AI request failed', 'Yapay zeka isteği başarısız'))
+    } catch (error) {
+      const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail
+      toast.error(typeof detail === 'string' ? detail : t('AI request failed', 'Yapay zeka isteği başarısız'))
     } finally {
       setAiLoading(false)
     }

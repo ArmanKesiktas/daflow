@@ -24,7 +24,6 @@ export const ReportNode = memo(function ReportNode({ id, data, selected }: NodeP
 })
 
 export const AIInsightsNode = memo(function AIInsightsNode({ id, data, selected }: NodeProps<Node<NodeData>>) {
-  const provider = (data.config as { provider?: string }).provider || 'gemini'
   return (
     <NodePreview nodeId={id} data={data}>
       <Handle type="target" position={Position.Left} id="report_data" />
@@ -39,7 +38,7 @@ export const AIInsightsNode = memo(function AIInsightsNode({ id, data, selected 
         selected={selected}
         disabled={Boolean(data.disabled)}
       >
-        <span className="capitalize">Provider: {provider}</span>
+        <span>DeepSeek</span>
         {data.status === 'success' && (
           <span className="text-[#30D158]">Insights generated</span>
         )}

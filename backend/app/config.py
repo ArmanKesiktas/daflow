@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     DATASET_ENCRYPTION_KEY: str = ""
 
     # AI Services
+    DEEPSEEK_API_KEY: str = ""
     GEMINI_API_KEY: str = ""
     OPENAI_API_KEY: str = ""
     DEFAULT_AI_PROVIDER: str = "gemini"  # gemini | openai

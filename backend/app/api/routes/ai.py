@@ -1,7 +1,8 @@
 from fastapi import APIRouter, Depends
+from starlette.concurrency import run_in_threadpool
 
-from app.config import settings
 from app.dependencies import get_current_user
+from app.services.ai_text import AIRequestFailed, AIUnavailable, generate_ai_text
 
 router = APIRouter()
 
@@ -11,17 +12,14 @@ async def suggest_analysis(payload: dict, user: dict = Depends(get_current_user)
     columns = payload.get("columns") or []
     language = str(payload.get("language") or "en").lower()
     suggestions = _rule_based_suggestions(columns, language)
-    if not settings.GEMINI_API_KEY:
-        return {"provider": "rules", "suggestions": suggestions}
     try:
-        from app.nodes.output.ai_insights import AIInsightsProcessor
         prompt = (
             "Suggest 4 practical data-analysis workflow steps for Daflow. "
             f"Language: {language}. Columns: {columns}. Return concise JSON-like bullets."
         )
-        text = AIInsightsProcessor()._call_gemini(prompt, settings.GEMINI_API_KEY)
+        text = await run_in_threadpool(generate_ai_text, prompt)
         return {"provider": "ai", "text": text, "suggestions": suggestions}
-    except Exception:
+    except (AIRequestFailed, AIUnavailable):
         return {"provider": "rules", "suggestions": suggestions}
 
 
@@ -30,14 +28,11 @@ async def explain_error(payload: dict, user: dict = Depends(get_current_user)):
     message = str(payload.get("message") or "")
     language = str(payload.get("language") or "en").lower()
     fallback = _friendly_error(message, language)
-    if not settings.GEMINI_API_KEY:
-        return {"provider": "rules", "explanation": fallback}
     try:
-        from app.nodes.output.ai_insights import AIInsightsProcessor
         prompt = f"Explain this Daflow workflow error in plain {'Turkish' if language.startswith('tr') else 'English'} and give one fix: {message}"
-        text = AIInsightsProcessor()._call_gemini(prompt, settings.GEMINI_API_KEY)
+        text = await run_in_threadpool(generate_ai_text, prompt)
         return {"provider": "ai", "explanation": text}
-    except Exception:
+    except (AIRequestFailed, AIUnavailable):
         return {"provider": "rules", "explanation": fallback}
 
 

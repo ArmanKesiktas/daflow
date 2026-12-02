@@ -5,10 +5,12 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 
 from app.config import settings
 from app.dependencies import get_current_user, get_supabase
 from app.schemas.report import ReportCreate, ReportResponse
+from app.services.ai_text import AIRequestFailed, AIUnavailable, generate_ai_text
 from app.services.pdf_generator import generate_pdf
 from app.services.secure_share import (
     check_graph_dataset_permissions,
@@ -297,18 +299,16 @@ async def generate_ai_insights(
 
     raw_language: str = (payload or {}).get("language", "English")
     language = "Turkish" if str(raw_language).lower().startswith("tr") else "English"
-    provider: str = (payload or {}).get("provider", "gemini")
-
     processor = AIInsightsProcessor()
     prompt = processor._full_prompt(_build_prompt(report_data), language)
-
-    from app.config import settings
-    if provider == "openai":
-        api_key = settings.OPENAI_API_KEY
-        insights = processor._call_openai(prompt, api_key)
-    else:
-        api_key = settings.GEMINI_API_KEY
-        insights = processor._call_gemini(prompt, api_key)
+    try:
+        insights = await run_in_threadpool(generate_ai_text, prompt)
+    except AIUnavailable:
+        detail = "Yapay zeka özelliği sunucuda yapılandırılmamış." if language == "Turkish" else "AI generation is not configured."
+        raise HTTPException(503, detail) from None
+    except AIRequestFailed:
+        detail = "Yapay zeka özeti üretilemedi. Daha sonra tekrar dene." if language == "Turkish" else "AI summary could not be generated. Try again later."
+        raise HTTPException(502, detail) from None
 
     # Persist insights into report_data.sections so it loads on next visit
     sections: list = list(report_data.get("sections") or [])
